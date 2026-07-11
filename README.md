@@ -88,6 +88,25 @@ val m = Msgpack.Map [ (Msgpack.Int (IntInf.fromInt 3), Msgpack.Int (IntInf.fromI
 val () = print (Msgpack.encodeCanonical m)   (* 0x82 0x01 0x02 0x03 0x04 *)
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+encodes and decodes a nested `Map`/`Array`/`Float` value, and shows
+`encodeCanonical` producing identical bytes for the same map regardless of
+key insertion order (output is byte-identical under MLton and Poly/ML):
+
+```
+MessagePack encode/decode round trip over a nested value:
+  encoded length      = 61 bytes
+  decoded value       = {Str name: Str sml-msgpack, Str version: Int 2, Str tags: [Str codec, Str binary], Str ratio: Float 0.855}
+  round-trip matches  = true
+
+encodeCanonical ignores map key insertion order:
+  canonical(m1) length = 10 bytes
+  canonical(m2) length = 10 bytes
+  canonical bytes equal = true
+```
+
 ## Testing
 
 ```

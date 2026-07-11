@@ -283,8 +283,18 @@ struct
           val sign = if b0 >= 128 then ~1.0 else 1.0
           val exp  = (b0 mod 128) * 16 + b1 div 16
           val mHi  = (b1 mod 16) * 65536 + b2 * 256 + b3      (* 20 bits *)
-          val mLo  = b4 * 16777216 + b5 * 65536 + b6 * 256 + b7  (* 32 bits *)
-          val mantR = Real.fromInt mHi * 4294967296.0 + Real.fromInt mLo
+          (* Bytes 4..7 as an unsigned 32-bit value, built via Word32 rather
+             than plain `int` arithmetic: `b4 * 16777216` alone overflows
+             MLton's 32-bit default Int whenever b4's top bit is set (roughly
+             half of all encoded floats), even though the identical int
+             expression never overflows Poly/ML's 63-bit default Int. Word32
+             is explicit-width and identical on both compilers. *)
+          val mLoW =
+            Word32.orb (Word32.<< (Word32.fromInt b4, 0w24),
+            Word32.orb (Word32.<< (Word32.fromInt b5, 0w16),
+            Word32.orb (Word32.<< (Word32.fromInt b6, 0w8), Word32.fromInt b7)))
+          val mLo : LargeInt.int = Word32.toLargeInt mLoW
+          val mantR = Real.fromInt mHi * 4294967296.0 + Real.fromLargeInt mLo
         in
           if exp = 0 then
             (* Subnormals and zero. Use an explicit zero fast-path so that
