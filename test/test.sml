@@ -265,6 +265,93 @@ struct
                               , (ii 3, ii 30), (ii 2, ii 20) ])
       val () = roundtripCanonical "Canonical RT nested map" nestedScrambled
 
+      (* ---------------------------------------------------------------- *)
+      (* Section 8: Properties (sml-check)                                *)
+      (* ---------------------------------------------------------------- *)
+      val () = Harness.section "Properties (sml-check)"
+
+      (* decode(encode v) is the central law for this codec. Msgpack.t
+         carries a `real` field so it is not an equality type; we compare
+         via re-encoding to bytes, exactly as the hand-written `roundtrip`
+         helper above does. A small recursive generator (depth capped at 2)
+         builds nested arrays/maps over nil/bool/int/str/bin/float/ext
+         leaves. *)
+
+      val genByteStr : string Check.gen =
+        Check.map (String.implode o List.map Char.chr)
+          (Check.resize 16 (Check.listOf (Check.choose (0, 255))))
+
+      (* Signed IntInf magnitudes, both signs, built from products of two
+         bounded ints so values reach well past 32 bits (up to ~1e18, safely
+         under the int64 range this codec supports) without ever overflowing
+         MLton's 32-bit default `int` during generation. *)
+      val genBigInt : IntInf.int Check.gen =
+        Check.map2 (fn a => fn b => IntInf.fromInt a * IntInf.fromInt b)
+          (Check.choose (~1000000000, 1000000000)) (Check.choose (~1000000000, 1000000000))
+
+      fun genLeaf () : Msgpack.t Check.gen =
+        Check.oneof
+          [ Check.pure Msgpack.Nil
+          , Check.map Msgpack.Bool Check.bool
+          , Check.map Msgpack.Int genBigInt
+          , Check.map Msgpack.Str genByteStr
+          , Check.map Msgpack.Bin genByteStr
+          , Check.map Msgpack.Float (Check.realRange (~1000.0, 1000.0))
+          , Check.map2 (fn t => fn d => Msgpack.Ext (t, d))
+              (Check.choose (0, 255)) genByteStr
+          ]
+
+      fun genValue (depth : int) : Msgpack.t Check.gen =
+        if depth <= 0 then genLeaf ()
+        else
+          Check.oneof
+            [ genLeaf ()
+            , Check.map Msgpack.Array (Check.resize 3 (Check.listOf (genValue (depth - 1))))
+            , Check.map Msgpack.Map
+                (Check.resize 3
+                   (Check.listOf (Check.tuple2 (genLeaf (), genValue (depth - 1)))))
+            ]
+
+      val genMsgpackValue : Msgpack.t Check.gen = genValue 2
+
+      fun showValue (v : Msgpack.t) : string = hexDump (Msgpack.encode v)
+
+      val () =
+        Harness.check "prop: decode(encode v) round-trips (small nested values)"
+          (case Check.quickCheck
+                  (Check.forAll genMsgpackValue showValue
+                     (fn v => Msgpack.encode (Msgpack.decode (Msgpack.encode v)) = Msgpack.encode v)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      val () =
+        Harness.check "prop: decode(encodeCanonical v) re-encodes canonically to the same bytes"
+          (case Check.quickCheck
+                  (Check.forAll genMsgpackValue showValue
+                     (fn v =>
+                        Msgpack.encodeCanonical (Msgpack.decode (Msgpack.encodeCanonical v))
+                          = Msgpack.encodeCanonical v)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      val () =
+        Harness.check "prop: encode is deterministic"
+          (case Check.quickCheck
+                  (Check.forAll genMsgpackValue showValue
+                     (fn v => Msgpack.encode v = Msgpack.encode v)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      (* encodeCanonical only ever reorders map entries; it never changes
+         the total byte count. *)
+      val () =
+        Harness.check "prop: encodeCanonical has the same length as encode"
+          (case Check.quickCheck
+                  (Check.forAll genMsgpackValue showValue
+                     (fn v => String.size (Msgpack.encodeCanonical v) = String.size (Msgpack.encode v))) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
     in
       Harness.run ()
     end

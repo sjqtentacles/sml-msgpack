@@ -1,3 +1,4 @@
 package github.com/sjqtentacles/sml-msgpack
 require {
+  github.com/sjqtentacles/sml-check
 }
