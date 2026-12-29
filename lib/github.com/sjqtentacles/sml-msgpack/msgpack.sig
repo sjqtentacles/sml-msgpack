@@ -11,8 +11,20 @@ sig
     | Array  of t list
     | Map    of (t * t) list
     | Ext    of int * string
+
+  (* Raises Fail for an `Int` outside -2^63 .. 2^64-1 or an `Ext` type outside
+     -128 .. 127, which the format cannot represent. *)
   val encode : t -> string
-  val decode : string -> t        (* raises Fail on malformed input *)
+
+  (* Decodes a string holding exactly one value. Raises Fail on malformed or
+     truncated input and on bytes left over after the value. *)
+  val decode : string -> t
+
+  (* `decodePrefix (s, i)` decodes the value starting at offset `i` and also
+     returns the offset just after it, for reading several values in a row.
+     Raises Fail on malformed or truncated input, or if `i` is not within
+     0 .. size s. *)
+  val decodePrefix : string * int -> t * int
 
   (* Canonical encoding: the minimal MessagePack encoding (same byte choices
      as `encode`, which already picks the shortest format family) with map

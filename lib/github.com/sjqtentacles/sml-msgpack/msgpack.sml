@@ -43,6 +43,7 @@ struct
   val pow52 = pow32 * IntInf.fromInt 1048576
   val pow56 = pow48 * IntInf.fromInt 256
   val pow31 = pow16 * IntInf.fromInt 32768           (* 2^31 *)
+  val pow63 = pow32 * pow31                          (* 2^63 *)
   val pow64 = pow32 * pow32                          (* 2^64 *)
 
   fun encodeFloat64 (r : real) : string =
@@ -56,6 +57,16 @@ struct
           (signBit * IntInf.fromInt 2048 + IntInf.fromInt 2047) * pow52
         else if Real.== (Real.abs r, 0.0) then
           signBit * IntInf.fromInt 2048 * pow52
+        else if Real.abs r < Real.minNormalPos then
+          (* subnormal: exponent field 0, no hidden bit, mantissa |r| * 2^1074.
+             Doubling is exact, and 2^1074 itself is not a finite real. *)
+          let
+            fun double (x, 0) = x
+              | double (x, k) = double (x * 2.0, k - 1)
+          in
+            signBit * IntInf.fromInt 2048 * pow52 +
+            Real.toLargeInt IEEEReal.TO_ZERO (double (Real.abs r, 1074))
+          end
         else
           let
             val {man = m, exp = e} = Real.toManExp r
@@ -88,8 +99,10 @@ struct
         byteStr (IntInf.fromInt 0xcd) ^ beBytes 2 n  (* uint16 *)
       else if n <= pow32 - one then
         byteStr (IntInf.fromInt 0xce) ^ beBytes 4 n  (* uint32 *)
-      else
+      else if n < pow64 then
         byteStr (IntInf.fromInt 0xcf) ^ beBytes 8 n  (* uint64 *)
+      else
+        raise Fail "msgpack: integer out of range"
     else
       (* negative families; two's complement big-endian *)
       if n >= IntInf.fromInt ~32 then
@@ -103,9 +116,11 @@ struct
       else if n >= ~pow31 then
         byteStr (IntInf.fromInt 0xd2) ^
         beBytes 4 (pow32 + n)                         (* int32 *)
-      else
+      else if n >= ~pow63 then
         byteStr (IntInf.fromInt 0xd3) ^
         beBytes 8 (pow64 + n)                         (* int64 *)
+      else
+        raise Fail "msgpack: integer out of range"
 
   fun encodeStr (s : string) : string =
     let val len = String.size s in
@@ -131,6 +146,9 @@ struct
 
   fun encodeExt (typ : int, data : string) : string =
     let
+      (* the type is a signed 8-bit integer *)
+      val () = if typ < ~128 orelse typ > 127
+               then raise Fail "msgpack: ext type out of range" else ()
       val len  = String.size data
       val tb   = byteStr (IntInf.fromInt (typ mod 256))
       fun header code = byteStr (IntInf.fromInt code) ^ tb
@@ -243,10 +261,12 @@ struct
   (* Decoder                                                              *)
   (* ------------------------------------------------------------------ *)
 
-  fun decode (src : string) : t =
+  fun decodePrefix (src : string, start : int) : t * int =
     let
       val len = String.size src
-      val pos = ref 0
+      val () = if start < 0 orelse start > len
+               then raise Fail "msgpack: start offset out of range" else ()
+      val pos = ref start
 
       fun readByte () =
         if !pos >= len then raise Fail "msgpack: unexpected end of input"
@@ -254,7 +274,7 @@ struct
              in pos := !pos + 1; b end
 
       fun readN (n : int) : string =
-        if n < 0 orelse !pos + n > len then raise Fail "msgpack: truncated input"
+        if n < 0 orelse n > len - !pos then raise Fail "msgpack: truncated input"
         else let val s = String.substring (src, !pos, n)
              in pos := !pos + n; s end
 
@@ -265,6 +285,15 @@ struct
               if i >= n then acc
               else go (acc * i256 + IntInf.fromInt (Char.ord (String.sub (s, i))), i + 1)
         in go (zero, 0) end
+
+      (* 32-bit length or element count. Everything counted takes at least one
+         byte, so more than the bytes left is truncated input; checking that
+         here keeps the conversion to `int` from overflowing. *)
+      fun readLen32 () : int =
+        let val n = readUInt 4
+        in if n > IntInf.fromInt (len - !pos)
+           then raise Fail "msgpack: truncated input"
+           else IntInf.toInt n end
 
       (* signed big-endian (two's complement) integer from n bytes *)
       fun readSInt (n : int) : IntInf.int =
@@ -297,10 +326,10 @@ struct
           val mantR = Real.fromInt mHi * 4294967296.0 + Real.fromLargeInt mLo
         in
           if exp = 0 then
-            (* Subnormals and zero. Use an explicit zero fast-path so that
-               +0.0 never round-trips to -0.0 (and to avoid relying on
-               denormal multiplication, which differs across Poly/ML builds). *)
-            if mHi = 0 andalso mLo = 0 then Float 0.0
+            (* Subnormals and zero. Use an explicit zero fast-path that keeps
+               the sign bit (and avoids relying on denormal multiplication,
+               which differs across Poly/ML builds). *)
+            if mHi = 0 andalso mLo = 0 then Float (sign * 0.0)
             else Float (sign * mantR * Math.pow (2.0, ~1074.0))
           else if exp = 2047 then
             if mHi = 0 andalso mLo = 0 then Float (sign * Real.posInf)
@@ -327,10 +356,10 @@ struct
             | 0xc3 => Bool true
             | 0xc4 => Bin (readN (IntInf.toInt (readUInt 1)))
             | 0xc5 => Bin (readN (IntInf.toInt (readUInt 2)))
-            | 0xc6 => Bin (readN (IntInf.toInt (readUInt 4)))
+            | 0xc6 => Bin (readN (readLen32 ()))
             | 0xc7 => readExt (IntInf.toInt (readUInt 1))
             | 0xc8 => readExt (IntInf.toInt (readUInt 2))
-            | 0xc9 => readExt (IntInf.toInt (readUInt 4))
+            | 0xc9 => readExt (readLen32 ())
             | 0xca => float32 ()
             | 0xcb => float64 ()
             | 0xcc => Int (readUInt 1)
@@ -348,13 +377,13 @@ struct
             | 0xd8 => readFixext 16
             | 0xd9 => Str (readN (IntInf.toInt (readUInt 1)))
             | 0xda => Str (readN (IntInf.toInt (readUInt 2)))
-            | 0xdb => Str (readN (IntInf.toInt (readUInt 4)))
+            | 0xdb => Str (readN (readLen32 ()))
             | 0xdc => Array (readElems (IntInf.toInt (readUInt 2)))
-            | 0xdd => Array (readElems (IntInf.toInt (readUInt 4)))
+            | 0xdd => Array (readElems (readLen32 ()))
             | 0xde => Map (readPairs (IntInf.toInt (readUInt 2)))
-            | 0xdf => Map (readPairs (IntInf.toInt (readUInt 4)))
-            | _    => raise Fail ("msgpack: unknown format byte 0x" ^
-                                  Int.toString c)
+            | 0xdf => Map (readPairs (readLen32 ()))
+            | _    => (* 0xc1 is the only byte left *)
+                      raise Fail "msgpack: unknown format byte 0xc1"
         end
 
       and float32 () : t =
@@ -376,13 +405,11 @@ struct
                    Math.pow (2.0, Real.fromInt (exp - 127)))
         end
 
-      and readFixext (n : int) : t =
-        let val typ = readByte ()
-            val data = readN n
-        in Ext (typ, data) end
+      and readFixext (n : int) : t = readExt n
 
       and readExt (n : int) : t =
-        let val typ = readByte ()
+        let val b = readByte ()
+            val typ = if b >= 128 then b - 256 else b    (* signed *)
             val data = readN n
         in Ext (typ, data) end
 
@@ -394,8 +421,15 @@ struct
             let val key = readItem ()
                 val v   = readItem ()
             in (key, v) :: readPairs (k - 1) end
+      val item = readItem ()
     in
-      readItem ()
+      (item, !pos)
+    end
+
+  fun decode (src : string) : t =
+    let val (item, next) = decodePrefix (src, 0)
+    in if next = String.size src then item
+       else raise Fail "msgpack: trailing bytes after the value"
     end
 
 end

@@ -41,7 +41,7 @@ val () = print (Msgpack.encode (Msgpack.Float 3.14))
 val () = print (Msgpack.encode (Msgpack.Bin (bs [0xde, 0xad])))
 val () = print (Msgpack.encode (Msgpack.Ext (1, b 0x02)))
 
-(* Decode raises Fail on malformed/truncated input *)
+(* Decode raises Fail on malformed/truncated input and on trailing bytes *)
 val decoded = Msgpack.decode (bs [0x93, 0x01, 0x02, 0x03])
 (* val decoded = Array [Int 1, Int 2, Int 3] *)
 ```
@@ -64,7 +64,13 @@ datatype t
 `encode : t -> string` serializes a value, choosing the smallest format
 family for each value (fixint/uint/int families, fixstr/str8/16/32,
 bin8/16/32, fixarray/array16/32, fixmap/map16/32, fixext/ext8/16/32).
-`decode : string -> t` parses a value and raises `Fail` on malformed input.
+It raises `Fail` for an `Int` outside -2^63 .. 2^64-1 and for an `Ext` type
+outside -128 .. 127 (the type is a signed byte; negative types are reserved by
+the spec, e.g. -1 for timestamps).
+`decode : string -> t` parses a string holding exactly one value and raises
+`Fail` on malformed or truncated input and on trailing bytes.
+`decodePrefix : string * int -> t * int` parses the value at an offset and
+returns the offset after it, for concatenated values.
 All multibyte integers are big-endian per the MessagePack specification.
 
 `encodeCanonical : t -> string` produces a *canonical* encoding so that equal
