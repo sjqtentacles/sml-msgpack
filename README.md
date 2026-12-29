@@ -65,8 +65,10 @@ datatype t
 family for each value (fixint/uint/int families, fixstr/str8/16/32,
 bin8/16/32, fixarray/array16/32, fixmap/map16/32, fixext/ext8/16/32).
 It raises `Fail` for an `Int` outside -2^63 .. 2^64-1 and for an `Ext` type
-outside -128 .. 127 (the type is a signed byte; negative types are reserved by
-the spec, e.g. -1 for timestamps).
+outside -128 .. 255. The type is a signed byte, and negative types are reserved
+by the spec, e.g. -1 for timestamps. `encode` accepts 128 .. 255 as the unsigned
+spelling of -128 .. -1; `decode` always returns the signed value, so
+`Ext (255, s)` comes back as `Ext (~1, s)`.
 `decode : string -> t` parses a string holding exactly one value and raises
 `Fail` on malformed or truncated input and on trailing bytes.
 `decodePrefix : string * int -> t * int` parses the value at an offset and

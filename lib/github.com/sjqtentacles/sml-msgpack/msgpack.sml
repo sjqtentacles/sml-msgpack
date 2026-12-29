@@ -146,8 +146,9 @@ struct
 
   fun encodeExt (typ : int, data : string) : string =
     let
-      (* the type is a signed 8-bit integer *)
-      val () = if typ < ~128 orelse typ > 127
+      (* the type is a signed 8-bit integer; 128 .. 255 is accepted as the
+         unsigned spelling of the same byte *)
+      val () = if typ < ~128 orelse typ > 255
                then raise Fail "msgpack: ext type out of range" else ()
       val len  = String.size data
       val tb   = byteStr (IntInf.fromInt (typ mod 256))

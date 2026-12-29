@@ -13,7 +13,10 @@ sig
     | Ext    of int * string
 
   (* Raises Fail for an `Int` outside -2^63 .. 2^64-1 or an `Ext` type outside
-     -128 .. 127, which the format cannot represent. *)
+     -128 .. 255, which the format cannot represent. The type is a signed byte;
+     128 .. 255 is accepted as the unsigned spelling of -128 .. -1, and `decode`
+     always returns the signed value: `Ext (255, s)` comes back as
+     `Ext (~1, s)`. *)
   val encode : t -> string
 
   (* Decodes a string holding exactly one value. Raises Fail on malformed or

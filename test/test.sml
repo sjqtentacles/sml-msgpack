@@ -270,7 +270,17 @@ struct
         (fn t => failsWith ("Ext " ^ Int.toString t ^ " rejected")
                    "msgpack: ext type out of range"
                    (fn () => Msgpack.encode (Msgpack.Ext (t, "x"))))
-        [128, 255, 256, ~129]
+        [256, ~129]
+      (* the unsigned spelling of a negative type gives the same bytes *)
+      val () = checkEncode "Ext 128 is Ext ~128" (Msgpack.Ext (128, "x"))
+                 (bs [0xd4, 0x80, 0x78])
+      val () = checkEncode "Ext 255 is Ext ~1" (Msgpack.Ext (255, "abc"))
+                 (bs [0xc7, 0x03, 0xff, 0x61, 0x62, 0x63])
+      val () = Harness.checkInt "Ext 200 decodes as ~56"
+                 (~56, extType (Msgpack.encode (Msgpack.Ext (200, "x"))))
+      val () = Harness.checkBool "canonical Ext 255 = Ext ~1"
+                 (true, Msgpack.encodeCanonical (Msgpack.Ext (255, "x"))
+                        = Msgpack.encodeCanonical (Msgpack.Ext (~1, "x")))
 
       val () = Harness.section "Huge 32-bit lengths"
       val () = List.app
