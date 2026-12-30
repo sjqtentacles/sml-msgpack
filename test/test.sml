@@ -208,6 +208,123 @@ struct
                  (fn () => Msgpack.decode "")
 
       (* ---------------------------------------------------------------- *)
+      (* Section 6b: Boundaries                                           *)
+      (* ---------------------------------------------------------------- *)
+      fun failsWith name msg thunk =
+        Harness.checkString name
+          (msg, (ignore (thunk ()); "no exception")
+                handle Fail s => s | e => exnName e)
+
+      val () = Harness.section "Subnormal and signed-zero floats"
+      (* f64 bytes -> real -> the same bytes *)
+      fun f64 name ns =
+        let val s = bs (0xcb :: ns)
+        in Harness.checkString name
+             (hexDump s, hexDump (Msgpack.encode (Msgpack.decode s))) end
+      val () = checkEncode "smallest subnormal" (Msgpack.Float 4.9E~324)
+                 (bs [0xcb, 0, 0, 0, 0, 0, 0, 0, 1])
+      val () = checkEncode "smallest normal"
+                 (Msgpack.Float 2.2250738585072014E~308)
+                 (bs [0xcb, 0, 0x10, 0, 0, 0, 0, 0, 0])
+      val () = f64 "smallest subnormal bytes"  [0, 0, 0, 0, 0, 0, 0, 1]
+      val () = f64 "negative subnormal bytes"  [0x80, 0, 0, 0, 0, 0, 0, 3]
+      val () = f64 "middle subnormal bytes"    [0, 0x05, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]
+      val () = f64 "largest subnormal bytes"
+                 [0, 0x0f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+      val () = f64 "largest negative subnormal bytes"
+                 [0x80, 0x0f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+      val () = f64 "smallest normal bytes"     [0, 0x10, 0, 0, 0, 0, 0, 0]
+      val () = f64 "largest finite bytes"
+                 [0x7f, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+      val () = f64 "negative zero bytes"       [0x80, 0, 0, 0, 0, 0, 0, 0]
+      val () = f64 "positive zero bytes"       [0, 0, 0, 0, 0, 0, 0, 0]
+
+      val () = Harness.section "Integer range"
+      fun pow2 k = IntInf.pow (IntInf.fromInt 2, k)
+      val oneI = IntInf.fromInt 1
+      val () = checkEncode "2^64 - 1" (Msgpack.Int (pow2 64 - oneI))
+                 (bs [0xcf, 255, 255, 255, 255, 255, 255, 255, 255])
+      val () = checkEncode "~2^63" (Msgpack.Int (~ (pow2 63)))
+                 (bs [0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0])
+      val () = failsWith "2^64" "msgpack: integer out of range"
+                 (fn () => Msgpack.encode (Msgpack.Int (pow2 64)))
+      val () = failsWith "~2^63 - 1" "msgpack: integer out of range"
+                 (fn () => Msgpack.encode (Msgpack.Int (~ (pow2 63) - oneI)))
+      val () = failsWith "canonical 2^64" "msgpack: integer out of range"
+                 (fn () => Msgpack.encodeCanonical
+                             (Msgpack.Array [Msgpack.Int (pow2 64)]))
+
+      val () = Harness.section "Ext type is signed"
+      fun extType s = case Msgpack.decode s of
+                          Msgpack.Ext (t, _) => t
+                        | _ => 9999
+      val () = checkEncode "Ext ~1"   (Msgpack.Ext (~1, "x"))   (bs [0xd4, 0xff, 0x78])
+      val () = checkEncode "Ext ~128" (Msgpack.Ext (~128, "x")) (bs [0xd4, 0x80, 0x78])
+      val () = checkEncode "Ext 127"  (Msgpack.Ext (127, "x"))  (bs [0xd4, 0x7f, 0x78])
+      val () = Harness.checkInt "fixext type ff" (~1, extType (bs [0xd4, 0xff, 0x78]))
+      val () = Harness.checkInt "fixext type 80" (~128, extType (bs [0xd4, 0x80, 0x78]))
+      val () = Harness.checkInt "fixext type 7f" (127, extType (bs [0xd4, 0x7f, 0x78]))
+      val () = Harness.checkInt "ext8 type ff"
+                 (~1, extType (bs [0xc7, 0x03, 0xff, 1, 2, 3]))
+      val () = List.app
+        (fn t => failsWith ("Ext " ^ Int.toString t ^ " rejected")
+                   "msgpack: ext type out of range"
+                   (fn () => Msgpack.encode (Msgpack.Ext (t, "x"))))
+        [256, ~129]
+      (* the unsigned spelling of a negative type gives the same bytes *)
+      val () = checkEncode "Ext 128 is Ext ~128" (Msgpack.Ext (128, "x"))
+                 (bs [0xd4, 0x80, 0x78])
+      val () = checkEncode "Ext 255 is Ext ~1" (Msgpack.Ext (255, "abc"))
+                 (bs [0xc7, 0x03, 0xff, 0x61, 0x62, 0x63])
+      val () = Harness.checkInt "Ext 200 decodes as ~56"
+                 (~56, extType (Msgpack.encode (Msgpack.Ext (200, "x"))))
+      val () = Harness.checkBool "canonical Ext 255 = Ext ~1"
+                 (true, Msgpack.encodeCanonical (Msgpack.Ext (255, "x"))
+                        = Msgpack.encodeCanonical (Msgpack.Ext (~1, "x")))
+
+      val () = Harness.section "Huge 32-bit lengths"
+      val () = List.app
+        (fn (name, tag) =>
+           List.app
+             (fn (n, ns) =>
+                failsWith (name ^ " of length " ^ n) "msgpack: truncated input"
+                  (fn () => Msgpack.decode (bs (tag :: ns @ [1, 1, 1]))))
+             [ ("4", [0, 0, 0, 4]), ("2^31-1", [127, 255, 255, 255])
+             , ("2^31", [128, 0, 0, 0]), ("2^32-1", [255, 255, 255, 255]) ])
+        [("bin32", 0xc6), ("ext32", 0xc9), ("str32", 0xdb),
+         ("array32", 0xdd), ("map32", 0xdf)]
+      val () = Harness.checkString "bin32 filling the input"
+                 ("c4 03 01 01 01 ",
+                  hexDump (Msgpack.encode
+                             (Msgpack.decode (bs [0xc6, 0, 0, 0, 3, 1, 1, 1]))))
+      val () = Harness.checkString "array32 filling the input"
+                 ("93 01 01 01 ",
+                  hexDump (Msgpack.encode
+                             (Msgpack.decode (bs [0xdd, 0, 0, 0, 3, 1, 1, 1]))))
+
+      val () = Harness.section "Trailing bytes and decodePrefix"
+      val () = failsWith "decode with a trailing byte"
+                 "msgpack: trailing bytes after the value"
+                 (fn () => Msgpack.decode (bs [1, 2]))
+      fun prefix (s, i) =
+        let val (v, next) = Msgpack.decodePrefix (s, i)
+        in hexDump (Msgpack.encode v) ^ "@" ^ Int.toString next end
+      val stream = bs [0x01, 0x92, 0x02, 0x03, 0xc0]
+      val () = Harness.checkString "first value"  ("01 @1", prefix (stream, 0))
+      val () = Harness.checkString "second value" ("92 02 03 @4", prefix (stream, 1))
+      val () = Harness.checkString "last value"   ("c0 @5", prefix (stream, 4))
+      val () = failsWith "at the end" "msgpack: unexpected end of input"
+                 (fn () => prefix (stream, 5))
+      val () = failsWith "past the end" "msgpack: start offset out of range"
+                 (fn () => prefix (stream, 6))
+      val () = failsWith "negative offset" "msgpack: start offset out of range"
+                 (fn () => prefix (stream, ~1))
+
+      val () = Harness.section "Unknown format byte"
+      val () = failsWith "0xc1" "msgpack: unknown format byte 0xc1"
+                 (fn () => Msgpack.decode (b 0xc1))
+
+      (* ---------------------------------------------------------------- *)
       (* Section 7: Canonical encoding                                    *)
       (* ---------------------------------------------------------------- *)
       val () = Harness.section "Canonical encoding"
@@ -298,7 +415,7 @@ struct
           , Check.map Msgpack.Bin genByteStr
           , Check.map Msgpack.Float (Check.realRange (~1000.0, 1000.0))
           , Check.map2 (fn t => fn d => Msgpack.Ext (t, d))
-              (Check.choose (0, 255)) genByteStr
+              (Check.choose (~128, 127)) genByteStr
           ]
 
       fun genValue (depth : int) : Msgpack.t Check.gen =
